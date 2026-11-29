@@ -57,7 +57,7 @@ func TestFixedAPIAndSafeDispatchPayload(t *testing.T) {
 		calls=append(calls,r.Method+" "+r.URL.String())
 		if r.Header.Get("Authorization")!="Bearer test-token" {t.Error("missing token")}
 		if r.Method==http.MethodGet {
-			fmt.Fprint(w,`{"workflow_runs":[{"display_title":"unrelated","event":"workflow_dispatch","head_branch":"master"}]}`)
+			fmt.Fprint(w,`{"total_count":1,"workflow_runs":[{"display_title":"unrelated","event":"workflow_dispatch","head_branch":"master"}]}`)
 			return
 		}
 		if r.Method!=http.MethodPost {t.Errorf("unexpected method %s",r.Method)}
@@ -86,7 +86,7 @@ func TestStandbySuppressesDuplicate(t *testing.T) {
 	posts:=0
 	g,closeServer:=githubForTest(t,func(w http.ResponseWriter,r *http.Request){
 		if r.Method==http.MethodPost {posts++;w.WriteHeader(http.StatusNoContent);return}
-		fmt.Fprintf(w,`{"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`,runTitle(target))
+		fmt.Fprintf(w,`{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`,runTitle(target))
 	})
 	defer closeServer()
 	now:=tm("2026-11-17T03:03:15+01:00")
@@ -143,7 +143,7 @@ func TestStandbyDispatchesWhenPrimaryAbsent(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		fmt.Fprint(w, `{"workflow_runs":[]}`)
+		fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 	})
 	defer closeServer()
 	now := tm("2026-11-17T03:03:15+01:00")
@@ -269,4 +269,40 @@ func TestReadConfigStartTime(t *testing.T) {
 	if err!=nil || cfg.startMinute!=1275 {t.Fatalf("cfg=%+v error=%v",cfg,err)}
 	t.Setenv("SCHEDULER_START_TIME","25:00")
 	if _,err:=readConfig();err==nil {t.Fatal("invalid start time accepted")}
+}
+
+func TestSlotLookupBoundedAndComplete(t *testing.T) {
+	target := tm("2026-11-29T03:02:00+01:00")
+	for _, tc := range []struct {
+		name string
+		body string
+		link string
+		want bool
+		wantErr bool
+	}{
+		{"large valid response", `{"total_count":1,"workflow_runs":[{"display_title":"other","event":"workflow_dispatch","head_branch":"master","padding":"`+strings.Repeat("x", (1<<20)+100)+`"}]}`, "", false, false},
+		{"duplicate", fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`, runTitle(target)), "", true, false},
+		{"incomplete", `{"total_count":21,"workflow_runs":[]}`, "", false, true},
+		{"next page", `{"total_count":0,"workflow_runs":[]}`, `<https://example.invalid>; rel="next"`, false, true},
+		{"missing total", `{"workflow_runs":[]}`, "", false, true},
+		{"truncated", `{"total_count":1,"workflow_runs":[`, "", false, true},
+		{"missing list", `{"total_count":0}`, "", false, true},
+		{"oversized", `{"total_count":0,"workflow_runs":[],"padding":"`+strings.Repeat("x", 4<<20)+`"}`, "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, closeServer := githubForTest(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if q.Get("created") != ">=2026-11-29T01:57:00Z" || q.Get("per_page") != "20" || q.Get("event") != "workflow_dispatch" || q.Get("branch") != "master" {
+					t.Errorf("unexpected slot query: %v", q)
+				}
+				if tc.link != "" { w.Header().Set("Link", tc.link) }
+				fmt.Fprint(w, tc.body)
+			})
+			defer closeServer()
+			got, err := g.exists(context.Background(), target)
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("exists=%v err=%v, want exists=%v error=%v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
 }
