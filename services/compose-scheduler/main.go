@@ -146,28 +146,52 @@ func endpoint() string {
 }
 
 // exists checks the exact slot title, not merely any recent workflow run.
+// Restrict the query to the slot's creation interval, including clock skew.
+// Never dispatch if the returned history is incomplete or malformed.
 func (g *github) exists(ctx context.Context, t time.Time) (bool, error) {
-	path := endpoint() + "/runs?event=workflow_dispatch&branch=" + branch + "&per_page=100"
+	query := url.Values{
+		"event": {"workflow_dispatch"},
+		"branch": {branch},
+		"created": {">=" + t.Add(-5*time.Minute).UTC().Format(time.RFC3339)},
+		"per_page": {"20"},
+	}
+	path := endpoint() + "/runs?" + query.Encode()
 	resp, err := g.request(ctx, http.MethodGet, path, nil)
 	if err != nil { return false, err }
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("GitHub list workflow runs: HTTP %d", resp.StatusCode)
 	}
+	const maxResponse = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil { return false, fmt.Errorf("read workflow runs: %w", err) }
+	if len(body) > maxResponse {
+		return false, errors.New("workflow runs response exceeds safe size limit")
+	}
 	var data struct {
+		TotalCount *int `json:"total_count"`
 		Runs []struct {
 			DisplayTitle string `json:"display_title"`
 			Event string `json:"event"`
 			HeadBranch string `json:"head_branch"`
 		} `json:"workflow_runs"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&data); err != nil {
-		return false, err
+	if err := json.Unmarshal(body, &data); err != nil {
+		return false, fmt.Errorf("decode workflow runs: %w", err)
+	}
+	if data.TotalCount == nil || *data.TotalCount < len(data.Runs) || data.Runs == nil {
+		return false, errors.New("invalid workflow runs response")
 	}
 	for _, run := range data.Runs {
-		if run.DisplayTitle == runTitle(t) && run.Event == "workflow_dispatch" && run.HeadBranch == branch {
+		if run.DisplayTitle == "" || run.Event != "workflow_dispatch" || run.HeadBranch != branch {
+			return false, errors.New("unexpected workflow run in filtered history")
+		}
+		if run.DisplayTitle == runTitle(t) {
 			return true, nil
 		}
+	}
+	if *data.TotalCount != len(data.Runs) || strings.Contains(resp.Header.Get("Link"), `rel="next"`) {
+		return false, errors.New("incomplete slot history; refusing duplicate dispatch")
 	}
 	return false, nil
 }
