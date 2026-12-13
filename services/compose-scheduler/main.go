@@ -1,4 +1,4 @@
-// compose-scheduler dispatches an existing GitHub workflow from dedicated sidecars.
+// compose-scheduler dispatches the existing GitHub workflows from dedicated sidecars.
 // It never merges pull requests or deploys containers itself.
 package main
 
@@ -21,6 +21,7 @@ import (
 const (
 	repository = "PintjesB/docker-compose"
 	workflow = "nightly-renovate-merge.yml"
+	recovery = "komodo-deploy.yml"
 	branch = "master"
 	healthPath = "/tmp/compose-scheduler-heartbeat"
 	tokenPath = "/run/secrets/github_dispatch_token"
@@ -113,7 +114,23 @@ func slot(now time.Time, role string, startMinute int) (time.Time, bool) {
 }
 
 func slotID(t time.Time) string { return t.Format(time.RFC3339) }
-func runTitle(t time.Time) string { return "compose-scheduler " + slotID(t) }
+func runTitle(t time.Time, target string) string {
+	if target == recovery { return "Komodo recovery " + slotID(t) }
+	return "compose-scheduler " + slotID(t)
+}
+
+// Offset from the configured start so recovery never shares a merge slot.
+func recoverySlot(now time.Time, role string, startMinute int) (time.Time, bool) {
+	minute, _ := windowMinute(now, startMinute)
+	t := now.In(brussels).Truncate(time.Minute)
+	if role == "primary" && minute%60 == 30 && now.Second() >= 5 {
+		return t, true
+	}
+	if role == "standby" && minute%60 == 31 && now.Second() >= 15 {
+		return t.Add(-time.Minute), true
+	}
+	return time.Time{}, false
+}
 
 type github struct {
 	http *http.Client
@@ -141,21 +158,21 @@ func (g *github) request(ctx context.Context, method, path string, payload io.Re
 	return g.http.Do(req)
 }
 
-func endpoint() string {
-	return "/repos/" + repository + "/actions/workflows/" + workflow
+func endpoint(target string) string {
+	return "/repos/" + repository + "/actions/workflows/" + target
 }
 
 // exists checks the exact slot title, not merely any recent workflow run.
 // Restrict the query to the slot's creation interval, including clock skew.
 // Never dispatch if the returned history is incomplete or malformed.
-func (g *github) exists(ctx context.Context, t time.Time) (bool, error) {
+func (g *github) exists(ctx context.Context, t time.Time, target string) (bool, error) {
 	query := url.Values{
 		"event": {"workflow_dispatch"},
 		"branch": {branch},
 		"created": {">=" + t.Add(-5*time.Minute).UTC().Format(time.RFC3339)},
 		"per_page": {"20"},
 	}
-	path := endpoint() + "/runs?" + query.Encode()
+	path := endpoint(target) + "/runs?" + query.Encode()
 	resp, err := g.request(ctx, http.MethodGet, path, nil)
 	if err != nil { return false, err }
 	defer resp.Body.Close()
@@ -186,7 +203,7 @@ func (g *github) exists(ctx context.Context, t time.Time) (bool, error) {
 		if run.DisplayTitle == "" || run.Event != "workflow_dispatch" || run.HeadBranch != branch {
 			return false, errors.New("unexpected workflow run in filtered history")
 		}
-		if run.DisplayTitle == runTitle(t) {
+		if run.DisplayTitle == runTitle(t, target) {
 			return true, nil
 		}
 	}
@@ -196,19 +213,26 @@ func (g *github) exists(ctx context.Context, t time.Time) (bool, error) {
 	return false, nil
 }
 
-// The sole write operation is workflow_dispatch on the fixed trusted target.
-func (g *github) dispatch(ctx context.Context, t time.Time, startMinute int) error {
-	body, err := json.Marshal(map[string]any{
-		"ref": branch,
-		"inputs": map[string]string{
+// Recovery can only request a fresh evaluation of master. The scheduler
+// supplies no revision, gate ID, stack, deployment flags or Komodo credentials.
+func (g *github) dispatch(ctx context.Context, t time.Time, startMinute int, target string) error {
+	var inputs map[string]string
+	switch target {
+	case workflow:
+		inputs = map[string]string{
 			"dry_run": "false",
 			"scheduler_dispatch": "true",
 			"schedule_slot": slotID(t),
 			"schedule_start_time": startTimeText(startMinute),
-		},
-	})
+		}
+	case recovery:
+		inputs = map[string]string{"recovery_slot": slotID(t)}
+	default:
+		return errors.New("unknown workflow")
+	}
+	body, err := json.Marshal(map[string]any{"ref": branch, "inputs": inputs})
 	if err != nil { return err }
-	resp, err := g.request(ctx, http.MethodPost, endpoint()+"/dispatches", strings.NewReader(string(body)))
+	resp, err := g.request(ctx, http.MethodPost, endpoint(target)+"/dispatches", strings.NewReader(string(body)))
 	if err != nil { return err }
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
@@ -229,7 +253,7 @@ func (g *github) dispatchSmoke(ctx context.Context, at time.Time) error {
 		},
 	})
 	if err != nil { return err }
-	resp, err := g.request(ctx, http.MethodPost, endpoint()+"/dispatches", strings.NewReader(string(body)))
+	resp, err := g.request(ctx, http.MethodPost, endpoint(workflow)+"/dispatches", strings.NewReader(string(body)))
 	if err != nil { return err }
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
@@ -270,7 +294,12 @@ func (s *scheduler) tick(ctx context.Context, now time.Time) {
 			}
 		}
 	}
+	target := workflow
 	t, ready := slot(now, s.cfg.role, s.cfg.startMinute)
+	if !ready {
+		target = recovery
+		t, ready = recoverySlot(now, s.cfg.role, s.cfg.startMinute)
+	}
 	if !ready { return }
 	id := slotID(t)
 	if id == s.lastSlot { return }
@@ -279,7 +308,7 @@ func (s *scheduler) tick(ctx context.Context, now time.Time) {
 	s.lastSlot = id
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	found, err := s.api.exists(ctx, t)
+	found, err := s.api.exists(ctx, t, target)
 	if err != nil {
 		s.log.Error("cannot verify slot; fail closed", "slot", id, "role", s.cfg.role, "error", err)
 		return
@@ -290,15 +319,15 @@ func (s *scheduler) tick(ctx context.Context, now time.Time) {
 	}
 	clock := time.Now
 	if s.clock != nil { clock = s.clock }
-	if _, inside := windowMinute(clock(), s.cfg.startMinute); !inside {
+	if _, inside := windowMinute(clock(), s.cfg.startMinute); target == workflow && !inside {
 		s.log.Warn("dispatch skipped outside merge window", "slot", id)
 		return
 	}
-	if err := s.api.dispatch(ctx, t, s.cfg.startMinute); err != nil {
+	if err := s.api.dispatch(ctx, t, s.cfg.startMinute, target); err != nil {
 		s.log.Error("dispatch failed", "slot", id, "role", s.cfg.role, "error", err)
 		return
 	}
-	s.log.Info("workflow dispatched", "slot", id, "role", s.cfg.role)
+	s.log.Info("workflow dispatched", "workflow", target, "slot", id, "role", s.cfg.role)
 }
 
 func writeHeartbeat() error {
@@ -336,7 +365,7 @@ func main() {
 		// Read-only credential check; safe to run at any hour, no merges.
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if _, err := s.api.exists(ctx, time.Now()); err != nil {
+		if _, err := s.api.exists(ctx, time.Now(), workflow); err != nil {
 			logger.Error("GitHub API probe failed", "error", err)
 			os.Exit(1)
 		}

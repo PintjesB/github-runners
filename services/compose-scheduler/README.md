@@ -1,9 +1,8 @@
 # Compose scheduler image
 
-Dedicated, single-purpose scheduler for the existing GitHub Actions
-Renovate merger in [PintjesB/docker-compose](https://github.com/PintjesB/docker-compose).
-Source and image publishing belong here; the future deployment of two
-sidecars belongs in the `docker-compose` repository.
+The existing primary and standby schedulers wake the Renovate coordinator and
+the Komodo deployment workflow in [PintjesB/docker-compose](https://github.com/PintjesB/docker-compose).
+GitHub Actions owns all merge, CI and deployment decisions.
 
 **Image:** `ghcr.io/pintjesb/compose-scheduler`; deploy by immutable digest.
 
@@ -23,7 +22,14 @@ sidecars belongs in the `docker-compose` repository.
 | `primary` | Start+2m05s and every five minutes for two hours (default 03:02:05–04:57:05 Brussels) |
 | `standby` | At primary slot +70 seconds, check GitHub; dispatch if absent |
 
-Both roles independently calculate the same RFC3339 slot ID. The
+Deployment recovery runs every hour, 30 minutes after the configured start
+minute (default :30:05). The standby checks at :31:15. Both use the same
+duplicate check for `Komodo recovery <RFC3339 slot>` on `komodo-deploy.yml`.
+The only recovery input is `recovery_slot`. The workflow independently
+validates current master and its CI result. Enable that input before
+upgrading the scheduler. No new credentials or services are required.
+
+For merges, both roles independently calculate the same RFC3339 slot ID. The
 primary checks GitHub before POST, including after container restarts.
 The standby detects the exact matching workflow run by its
 `display_title` (`compose-scheduler <RFC3339 slot>`), not merely by
@@ -38,7 +44,7 @@ check time, CI, PR identity, stale SHAs and changed-file conflicts.
 The scheduler never merges PRs or deploys stacks. On a failed GET it
 fails closed. After an ambiguous POST failure it does not retry the
 same slot blindly. The standby and subsequent slots provide recovery.
-No missed executions are replayed outside the configured two-hour Brussels-local window. `SCHEDULER_START_TIME` uses strict 24-hour `HH:MM` and defaults to `03:00`. Both hosts must use the same start time; windows crossing midnight are supported. The variable defines a window start, not a one-off daily trigger.
+No missed merge slots are replayed outside the configured two-hour Brussels-local window. `SCHEDULER_START_TIME` uses strict 24-hour `HH:MM` and defaults to `03:00`. Both hosts must use the same start time; windows crossing midnight are supported. The variable defines a window start, not a one-off daily trigger.
 
 ## Deployment prerequisites
 
@@ -85,7 +91,7 @@ Mount the token only into its scheduler container as
 `/run/secrets/github_dispatch_token` (optionally use `GITHUB_TOKEN_FILE`
 to override the *file path*).
 
-**Important:** The `docker-compose` workflow and merger must agree on the start time. When overriding the default, set the GitHub repository Actions variable `COMPOSE_CI_SCHEDULER_START_TIME` to the identical value. The workflow refuses mismatched scheduler requests and the merger separately checks its local two-hour window. GitHub’s native cron is still fixed at 03:02–04:57 until changed or removed separately, but cannot merge outside the configured window.
+**Important:** The `docker-compose` workflow and merger must agree on the start time. When overriding the default, set the GitHub repository Actions variable `COMPOSE_CI_SCHEDULER_START_TIME` to the identical value. The workflow refuses mismatched scheduler requests and the merger separately checks its local two-hour window. The GitHub cron fallback cannot merge outside the configured window.
 
 Do not share the PAT with either GitHub Actions runner container, or
 expose it via environment variables. Mount a writable `/tmp` tmpfs
