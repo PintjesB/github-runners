@@ -73,11 +73,11 @@ func TestFixedAPIAndSafeDispatchPayload(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	defer closeServer()
-	exists,err:=g.exists(context.Background(),target)
+	exists,err:=g.exists(context.Background(),target,workflow)
 	if err!=nil||exists {t.Fatalf("exists=%t error=%v",exists,err)}
-	if err:=g.dispatch(context.Background(),target,180);err!=nil {t.Fatal(err)}
-	if len(calls)!=2 || !strings.Contains(calls[0],endpoint()+"/runs?") ||
-		!strings.Contains(calls[1],endpoint()+"/dispatches") {t.Errorf("calls=%v",calls)}
+	if err:=g.dispatch(context.Background(),target,180,workflow);err!=nil {t.Fatal(err)}
+	if len(calls)!=2 || !strings.Contains(calls[0],endpoint(workflow)+"/runs?") ||
+		!strings.Contains(calls[1],endpoint(workflow)+"/dispatches") {t.Errorf("calls=%v",calls)}
 	for _,call:=range calls {if strings.Contains(call,"test-token") {t.Fatal("token leaked in URL")}}
 }
 
@@ -86,7 +86,7 @@ func TestStandbySuppressesDuplicate(t *testing.T) {
 	posts:=0
 	g,closeServer:=githubForTest(t,func(w http.ResponseWriter,r *http.Request){
 		if r.Method==http.MethodPost {posts++;w.WriteHeader(http.StatusNoContent);return}
-		fmt.Fprintf(w,`{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`,runTitle(target))
+		fmt.Fprintf(w,`{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`,runTitle(target, workflow))
 	})
 	defer closeServer()
 	now:=tm("2026-11-17T03:03:15+01:00")
@@ -118,7 +118,7 @@ func TestFailClosedOnGitHubError(t *testing.T) {
 func TestMissingCredentialFailsBeforeNetwork(t *testing.T) {
 	g:=&github{http:&http.Client{Timeout:time.Second},root:"https://api.github.com",
 		tokenFile:filepath.Join(t.TempDir(),"missing")}
-	if _,err:=g.exists(context.Background(),tm("2026-11-17T03:02:00+01:00"));err==nil {
+	if _,err:=g.exists(context.Background(),tm("2026-11-17T03:02:00+01:00"),workflow);err==nil {
 		t.Fatal("missing secret accepted")
 	}
 }
@@ -159,7 +159,7 @@ func TestStandbyDispatchesWhenPrimaryAbsent(t *testing.T) {
 	}
 }
 
-func TestOutsideWindowNeverContactsGitHub(t *testing.T) {
+func TestOutsideAllSlotsNeverContactsGitHub(t *testing.T) {
 	requests := 0
 	g, closeServer := githubForTest(t, func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -199,7 +199,7 @@ func TestSmokeDispatchCannotMerge(t *testing.T) {
 	var calls int
 	g,closeServer:=githubForTest(t,func(w http.ResponseWriter,r *http.Request) {
 		calls++
-		if r.Method != http.MethodPost || r.URL.Path != endpoint()+"/dispatches" {
+		if r.Method != http.MethodPost || r.URL.Path != endpoint(workflow)+"/dispatches" {
 			t.Errorf("unexpected request %s %s",r.Method,r.URL.Path)
 		}
 		var data struct { Ref string `json:"ref"`; Inputs map[string]string `json:"inputs"` }
@@ -281,7 +281,7 @@ func TestSlotLookupBoundedAndComplete(t *testing.T) {
 		wantErr bool
 	}{
 		{"large valid response", `{"total_count":1,"workflow_runs":[{"display_title":"other","event":"workflow_dispatch","head_branch":"master","padding":"`+strings.Repeat("x", (1<<20)+100)+`"}]}`, "", false, false},
-		{"duplicate", fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`, runTitle(target)), "", true, false},
+		{"duplicate", fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`, runTitle(target, workflow)), "", true, false},
 		{"incomplete", `{"total_count":21,"workflow_runs":[]}`, "", false, true},
 		{"next page", `{"total_count":0,"workflow_runs":[]}`, `<https://example.invalid>; rel="next"`, false, true},
 		{"missing total", `{"workflow_runs":[]}`, "", false, true},
@@ -299,10 +299,53 @@ func TestSlotLookupBoundedAndComplete(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			})
 			defer closeServer()
-			got, err := g.exists(context.Background(), target)
+			got, err := g.exists(context.Background(), target, workflow)
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Fatalf("exists=%v err=%v, want exists=%v error=%v", got, err, tc.want, tc.wantErr)
 			}
+		})
+	}
+}
+
+func TestHourlyRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		role, when, existing string
+		want int
+	}{
+		{"primary", "2026-12-13T10:30:05+01:00", "", 1},
+		{"standby", "2026-12-13T10:31:15+01:00", "", 1},
+		{"standby", "2026-12-13T10:31:15+01:00", "Komodo recovery 2026-12-13T10:30:00+01:00", 0},
+		{"primary", "2026-12-13T10:30:05+01:00", "error", 0},
+	} {
+		t.Run(tc.role+tc.existing, func(t *testing.T) {
+			posts := 0
+			g, closeServer := githubForTest(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == endpoint(recovery)+"/runs" {
+					switch tc.existing {
+					case "error":
+						w.WriteHeader(503)
+					case "":
+						fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+					default:
+						fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"display_title":%q,"event":"workflow_dispatch","head_branch":"master"}]}`, tc.existing)
+					}
+					return
+				}
+				posts++
+				var data struct { Ref string; Inputs map[string]string }
+				if r.Method != http.MethodPost || r.URL.Path != endpoint(recovery)+"/dispatches" ||
+					json.NewDecoder(r.Body).Decode(&data) != nil || data.Ref != "master" ||
+					len(data.Inputs) != 1 || data.Inputs["recovery_slot"] != "2026-12-13T10:30:00+01:00" {
+					t.Errorf("unexpected dispatch to %s: %+v", r.URL.Path, data)
+				}
+				w.WriteHeader(http.StatusBadGateway) // Ambiguous POST must not be replayed.
+			})
+			defer closeServer()
+			now := tm(tc.when)
+			s := scheduler{cfg: config{role: tc.role, startMinute: 180}, api: g, log: slog.Default()}
+			s.tick(context.Background(), now)
+			s.tick(context.Background(), now.Add(5*time.Second))
+			if posts != tc.want { t.Fatalf("got %d posts, want %d", posts, tc.want) }
 		})
 	}
 }
