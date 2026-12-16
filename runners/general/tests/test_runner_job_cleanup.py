@@ -71,6 +71,31 @@ class JobCleanupTests(unittest.TestCase):
         self.assertEqual(list(self.workspace.iterdir()), [])
         self.assert_preserved()
 
+    def test_cleanup_failure_warns_then_blocks_until_recovered(self):
+        stale = put(self.workspace / "stale")
+        # A controlled removal failure works even when the suite runs as root.
+        broken_rm = put(self.base / "bin" / "rm", "#!/bin/sh\nexit 1\n")
+        broken_rm.chmod(0o755)
+        broken_path = str(broken_rm.parent) + os.pathsep + os.environ["PATH"]
+
+        completed = self.run_hook(PATH=broken_path)
+        self.assertIn(f"WARNING: could not fully remove {stale}", completed)
+        self.assertTrue(stale.exists())
+        self.assert_preserved()
+
+        started = subprocess.run(
+            [*SHELL, str(HOOKS / "job-started.sh")],
+            env=dict(self.env, PATH=broken_path),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(started.returncode, 75, started.stdout + started.stderr)
+        self.assertIn("refusing new job", started.stdout)
+        self.assertTrue(stale.exists())
+        self.assert_preserved()
+
+        self.run_hook("started")
+        self.assertFalse(stale.exists())
+        self.assert_preserved()
+
     def test_start_recovers_after_interruption(self):
         file = put(self.workspace / "stale" / "artifact")
         self.assertIn("[runner-cleanup:started]", self.run_hook("started"))
@@ -175,6 +200,7 @@ class JobCleanupTests(unittest.TestCase):
             result = subprocess.run([*SHELL, str(copy)], env=self.env,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("WARNING: cleanup failed or timed out", result.stderr)
 
     def test_untrusted_cache_locations_cannot_remove_registration_or_actions(self):
         # A workflow may set cache variables; none can redirect cleanup
