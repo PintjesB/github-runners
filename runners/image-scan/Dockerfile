@@ -11,6 +11,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends skopeo zstd \
  && rm -rf /var/lib/apt/lists/*
 
+# Ubuntu's skopeo package ships no trust policy. Allow registry sources only;
+# the scan scripts verify digests and publisher signatures themselves.
+COPY --chown=root:root --chmod=0644 containers-policy.json /etc/containers/policy.json
+
 # mal links against libraries from its own distribution. Keep that root
 # filesystem intact and start mal with its own dynamic loader.
 COPY --from=malcontent / /opt/malcontent/

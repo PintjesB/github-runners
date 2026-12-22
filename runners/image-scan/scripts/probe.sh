@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Everything the general runner guarantees still has to hold.
 /usr/local/bin/probe-general "$@"
+set -x
 
 for bin in skopeo zstd mal docker; do
     command -v "$bin" >/dev/null || { echo "missing $bin" >&2; exit 1; }
