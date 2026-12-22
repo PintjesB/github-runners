@@ -12,6 +12,7 @@ on:
         options:
           - all
           - general
+          - image-scan
           - selector
 
 concurrency:
@@ -50,10 +51,10 @@ jobs:
           set -euo pipefail
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$REQUESTED_PROFILE" = general ] || [ "$REQUESTED_PROFILE" = selector ]; then
+            if [ "$REQUESTED_PROFILE" = general ] || [ "$REQUESTED_PROFILE" = image-scan ] || [ "$REQUESTED_PROFILE" = selector ]; then
               selected="$(printf '[\"%s\"]' "$REQUESTED_PROFILE")"
             else
-              selected='["titan","oportunist","general","selector"]'
+              selected='["titan","oportunist","general","image-scan","selector"]'
             fi
             {
               echo "profiles=$selected"
@@ -69,6 +70,7 @@ jobs:
           oportunist=false
           general=false
           selector=false
+          image_scan=false
 
           if printf '%s\n' "$files" | grep -E '^runners/titan/' >/dev/null; then
             titan=true
@@ -82,6 +84,9 @@ jobs:
           if printf '%s\n' "$files" | grep -E '^runners/selector/' >/dev/null; then
             selector=true
           fi
+          if printf '%s\n' "$files" | grep -E '^runners/image-scan/' >/dev/null; then
+            image_scan=true
+          fi
           # Metadata-only workflows cannot affect runner image capabilities.
           # Unexpected workflow changes still validate both profiles.
           if printf '%s\n' "$files" | grep -E '^\.github/workflows/' \
@@ -90,6 +95,7 @@ jobs:
             oportunist=true
             general=true
             selector=true
+            image_scan=true
           fi
 
           selected=()
@@ -97,6 +103,7 @@ jobs:
           if [ "$oportunist" = true ]; then selected+=('"oportunist"'); fi
           if [ "$general" = true ]; then selected+=('"general"'); fi
           if [ "$selector" = true ]; then selected+=('"selector"'); fi
+          if [ "$image_scan" = true ]; then selected+=('"image-scan"'); fi
           if [ "${#selected[@]}" -gt 0 ]; then
             profiles="[$(IFS=,; echo "${selected[*]}")]"
           else

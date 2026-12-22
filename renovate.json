@@ -229,6 +229,17 @@
       ]
     },
     {
+      "description": "Malcontent digest must change together with SCANNER_DIGEST in docker-compose",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "cgr.dev/chainguard/malcontent"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "Label dependency PRs Renovate will auto-merge",
       "matchJsonata": [
         "automerge = true"
