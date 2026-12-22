@@ -1,0 +1,23 @@
+services:
+  runner:
+    image: ${IMAGE_SCAN_RUNNER_IMAGE:?IMAGE_SCAN_RUNNER_IMAGE is required}
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 6g
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    environment:
+      REPO_URL: ${IMAGE_SCAN_RUNNER_REPO_URL:?IMAGE_SCAN_RUNNER_REPO_URL is required}
+      RUNNER_NAME: ${IMAGE_SCAN_RUNNER_NAME:-image-scan}
+      RUNNER_LABELS: image-scan
+      RUNNER_TOKEN: ${IMAGE_SCAN_RUNNER_TOKEN:-}
+    volumes:
+      - image-scan-state:/var/lib/general-runner/state
+      - image-scan-work:/var/lib/general-runner/work
+      - image-scan-cache:/var/lib/general-runner/cache
+
+volumes:
+  image-scan-state:
+  image-scan-work:
+  image-scan-cache:
