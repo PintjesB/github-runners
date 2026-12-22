@@ -19,12 +19,20 @@ test -r /etc/containers/policy.json
 work="$(gosu runner mktemp -d /tmp/mal-probe.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 gosu runner mkdir "$work/target"
-# Malcontent counts only files that match a rule, so scan a networking binary.
 gosu runner cp /usr/bin/curl "$work/target/curl"
+run_mal() {
+    env HOME="$work" XDG_CACHE_HOME="$work/cache" TMPDIR="$work" \
+        gosu runner mal --jobs 2 --format json --stats "$@" "$work/target"
+}
+# `analyze` reports every matching rule, so a networking binary must show up.
+run_mal analyze > "$work/analyze.json"
+jq -e '(.Files | length) >= 1' "$work/analyze.json" >/dev/null ||
+    { echo "mal matched no rules:" >&2; head -c 2000 "$work/analyze.json" >&2; exit 1; }
+# `scan`, used by the image jobs, lists only high-severity files.
 env HOME="$work" XDG_CACHE_HOME="$work/cache" TMPDIR="$work" \
-    gosu runner mal --jobs 2 --format json --stats scan "$work/target" > "$work/report.json"
-jq -e '.Stats.ProcessedFiles >= 1 and (.Files | length) >= 1' "$work/report.json" >/dev/null ||
-    { echo "unexpected mal report:" >&2; head -c 2000 "$work/report.json" >&2; exit 1; }
+    gosu runner mal --jobs 2 --format json --stats --exit-extraction --max-depth 8 \
+    --max-files 250000 scan "$work/target" > "$work/scan.json"
+jq -e '.Stats' "$work/scan.json" >/dev/null
 
 # Both client-only Docker commands used by the image review need no daemon.
 [ ! -S /var/run/docker.sock ]
