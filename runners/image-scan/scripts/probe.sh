@@ -19,10 +19,12 @@ test -r /etc/containers/policy.json
 work="$(gosu runner mktemp -d /tmp/mal-probe.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 gosu runner mkdir "$work/target"
-gosu runner cp /bin/true "$work/target/true"
+# Malcontent counts only files that match a rule, so scan a networking binary.
+gosu runner cp /usr/bin/curl "$work/target/curl"
 env HOME="$work" XDG_CACHE_HOME="$work/cache" TMPDIR="$work" \
     gosu runner mal --jobs 2 --format json --stats scan "$work/target" > "$work/report.json"
-jq -e '.Stats.ProcessedFiles >= 1' "$work/report.json" >/dev/null
+jq -e '.Stats.ProcessedFiles >= 1 and (.Files | length) >= 1' "$work/report.json" >/dev/null ||
+    { echo "unexpected mal report:" >&2; head -c 2000 "$work/report.json" >&2; exit 1; }
 
 # Both client-only Docker commands used by the image review need no daemon.
 [ ! -S /var/run/docker.sock ]
