@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.28
+# syntax=docker/dockerfile:1.29
 # Daemonless image-scan runner: general-runner plus the scanners that the
 # PintjesB/docker-compose jobs previously ran through the host Docker socket.
 # The Malcontent digest must match SCANNER_DIGEST in docker-compose
