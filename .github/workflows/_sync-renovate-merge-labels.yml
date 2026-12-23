@@ -8,8 +8,9 @@ permissions: {}
 jobs:
   sync:
     name: Reconcile Renovate PR labels
+    # Public callers use pull_request: GitHub blocks pull_request_target there by default.
     if: >-
-      ${{ github.event_name == 'pull_request_target' &&
+      ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
           github.event.pull_request.user.login == 'tristan-renovate[bot]' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           startsWith(github.event.pull_request.head.ref, 'renovate/') }}
