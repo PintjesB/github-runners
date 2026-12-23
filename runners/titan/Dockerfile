@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.28
+# syntax=docker/dockerfile:1.29
 #
 # Titan Stocks self-hosted GitHub Actions runner image.
 #
@@ -53,7 +53,7 @@
 # and the host socket's group ID is mapped onto the runner user at
 # start time so the docker CLI can reach the daemon without sudo.
 
-ARG UBUNTU_BASE_DIGEST=sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+ARG UBUNTU_BASE_DIGEST=sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 FROM --platform=$BUILDPLATFORM ubuntu:24.04@${UBUNTU_BASE_DIGEST} AS base
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -73,7 +73,9 @@ ENV LANG=C.UTF-8 \
     NODE_MAJOR=24 \
     # The runner binaries live in this image-owned directory. The
     # container entrypoint does not need to redownload them.
-    RUNNER_ROOT=/opt/actions-runner
+    RUNNER_ROOT=/opt/actions-runner \
+    PG_MAJOR=17 \
+    PG_BINDIR=/usr/lib/postgresql/17/bin
 
 # Refresh the base image's package index, install the documented
 # CI toolchain, and create the non-root ``runner`` user. The
@@ -89,8 +91,17 @@ ENV LANG=C.UTF-8 \
 # ``jq`` powers the runner registration token exchange. ``gosu``
 # is required for the persistent listener to drop from the root
 # entrypoint to the unprivileged ``runner`` user.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
+# Keep the Ubuntu signing key and package suites when the default mirrors are unreachable.
+RUN set -e; \
+    if ! apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=8 -o APT::Update::Error-Mode=any update; then \
+      sed -i \
+        -e 's|://archive\.ubuntu\.com/ubuntu|://mirrors.mit.edu/ubuntu|g' \
+        -e 's|://security\.ubuntu\.com/ubuntu|://mirrors.mit.edu/ubuntu|g' \
+        -e 's|://ports\.ubuntu\.com/ubuntu-ports|://mirrors.mit.edu/ubuntu-ports|g' \
+        /etc/apt/sources.list.d/ubuntu.sources; \
+      apt-get -o APT::Update::Error-Mode=any update; \
+    fi; \
+    apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         wget \
@@ -125,6 +136,7 @@ RUN apt-get update \
         # the Ubuntu 24.04 requirements documented by the Playwright
         # project; we install them at image build time so workflow
         # jobs never need ``--with-deps`` and never need sudo.
+        libatomic1 \
         libasound2t64 \
         libatk-bridge2.0-0t64 \
         libatk1.0-0t64 \
@@ -147,6 +159,23 @@ RUN apt-get update \
         libxkbcommon0 \
         libxrandr2 \
  && rm -rf /var/lib/apt/lists/*
+
+# PostgreSQL 17 server binaries match Titan's current postgres:17 CI services.
+# No cluster is configured at image build, and no service runs in the listener.
+# Existing Docker-dependent Playwright/build jobs remain unchanged for now.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends locales postgresql-common; \
+    install -d -m 0755 /etc/postgresql-common/createcluster.d /usr/share/postgresql-common/pgdg; \
+    echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.d/ci-no-main.conf; \
+    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
+    echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17; \
+    localedef -i en_US -f UTF-8 en_US.UTF-8; \
+    test -x /usr/lib/postgresql/17/bin/initdb; \
+    test ! -d /var/lib/postgresql/17/main; \
+    rm -rf /var/lib/apt/lists/*
 
 # Install Node.js 24.x via NodeSource. The ``setup-node`` action in
 # the workflow reuses the same ``.nvmrc`` (24.18.0); the system
@@ -269,7 +298,9 @@ RUN chmod 0755 /usr/local/bin/register \
                 /usr/local/bin/probe \
                 /usr/local/bin/upstream-version
 
-# Install only the fail-fast pre-job capability hook.
+# Preserve the existing fail-fast Docker/Playwright capability pre-job hook.
+# Workspace/cache cleanup runs in that hook and at job completion. No daemon-wide
+# Docker prune or deletion of child Compose projects is permitted.
 # Playwright owns its disposable Compose project's cleanup via its
 # own EXIT trap (docker compose down -v). A generic runner post-job
 # hook cannot safely infer job ownership from a shared Docker daemon
@@ -277,6 +308,8 @@ RUN chmod 0755 /usr/local/bin/register \
 RUN install -d -m 0755 /opt/actions-runner/.hooks
 COPY scripts/pre-job.sh /opt/actions-runner/.hooks/PreJob.sh
 RUN chmod 0755 /opt/actions-runner/.hooks/PreJob.sh
+COPY --chown=root:root --chmod=0755 scripts/runner-hooks/ /opt/runner-hooks/
+ENV ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runner-hooks/job-completed.sh
 
 # Document the expected labels so operators can spot misconfigured
 # deployments at a glance. The labels are passed at registration

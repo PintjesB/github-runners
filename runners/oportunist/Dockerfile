@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.28
+# syntax=docker/dockerfile:1.29
 
-ARG UBUNTU_BASE_DIGEST=sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+ARG UBUNTU_BASE_DIGEST=sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 FROM --platform=$BUILDPLATFORM ubuntu:24.04@${UBUNTU_BASE_DIGEST}
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -17,9 +17,18 @@ ENV LANG=C.UTF-8 \
     RUNNER_SHA256_ARM64=${RUNNER_SHA256_ARM64} \
     RUNNER_SHA256_X64=${RUNNER_SHA256_X64}
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      bash ca-certificates coreutils curl file git gnupg gzip gosu jq lsb-release tini tar unzip wget xz-utils zip \
+# Keep the Ubuntu signing key and package suites when the default mirrors are unreachable.
+RUN set -e; \
+    if ! apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=8 -o APT::Update::Error-Mode=any update; then \
+      sed -i \
+        -e 's|://archive\.ubuntu\.com/ubuntu|://mirrors.mit.edu/ubuntu|g' \
+        -e 's|://security\.ubuntu\.com/ubuntu|://mirrors.mit.edu/ubuntu|g' \
+        -e 's|://ports\.ubuntu\.com/ubuntu-ports|://mirrors.mit.edu/ubuntu-ports|g' \
+        /etc/apt/sources.list.d/ubuntu.sources; \
+      apt-get -o APT::Update::Error-Mode=any update; \
+    fi; \
+    apt-get install -y --no-install-recommends \
+      bash ca-certificates coreutils curl file git gnupg gzip gosu jq libatomic1 lsb-release tini tar unzip wget xz-utils zip \
       docker.io docker-compose-v2 docker-buildx \
       python3 python3-pip python3-venv \
  && rm -rf /var/lib/apt/lists/*
@@ -48,7 +57,9 @@ RUN groupadd --system --gid 1001 runner \
  && useradd --system --uid 1001 --gid 1001 \
       --home-dir /home/runner --shell /bin/bash \
       --comment "Oportunist GitHub Actions runner" runner \
- && mkdir -p /home/runner /var/lib/oportunist-runner/{state,runtime,work} \
+ && mkdir -p /home/runner \
+      /var/lib/oportunist-runner/state /var/lib/oportunist-runner/runtime \
+      /var/lib/oportunist-runner/work \
  && chown -R runner:runner /home/runner /var/lib/oportunist-runner
 
 COPY --chown=root:root scripts/titan-evidence /usr/local/bin/titan-evidence
@@ -63,6 +74,10 @@ COPY --chown=root:root scripts/register.sh /usr/local/bin/register
 COPY --chown=root:root scripts/start-runner.sh /usr/local/bin/start-runner
 COPY --chown=root:root scripts/probe.sh /usr/local/bin/probe
 RUN chmod 0755 /usr/local/bin/register /usr/local/bin/start-runner /usr/local/bin/probe
+
+COPY --chown=root:root --chmod=0755 scripts/runner-hooks/ /opt/runner-hooks/
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runner-hooks/job-started.sh \
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runner-hooks/job-completed.sh
 
 LABEL org.opencontainers.image.title="oportunist-runner" \
       org.opencontainers.image.description="Persistent GitHub Actions runner for Oportunist" \

@@ -6,11 +6,11 @@
     "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Europe/Brussels",
-  "automergeSchedule": [],
-  "rebaseWhen": "automerging",
-  "prHourlyLimit": 0,
-  "prConcurrentLimit": 0,
-  "branchConcurrentLimit": 0,
+  "automergeSchedule": ["at any time"],
+  "rebaseWhen": "auto",
+  "prHourlyLimit": 6,
+  "prConcurrentLimit": 12,
+  "branchConcurrentLimit": 16,
   "labels": [
     "renovate"
   ],
@@ -227,6 +227,17 @@
       "matchJsonata": [
         "automerge = true"
       ]
+    },
+    {
+      "description": "Malcontent digest must change together with SCANNER_DIGEST in docker-compose",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "cgr.dev/chainguard/malcontent"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": true
     },
     {
       "description": "Label dependency PRs Renovate will auto-merge",

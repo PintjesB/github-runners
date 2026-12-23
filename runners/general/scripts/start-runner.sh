@@ -12,7 +12,7 @@ RUNNER_WORK_DIR="${RUNNER_WORK_DIR:-/var/lib/general-runner/work}"
 RUNNER_ROOT="${RUNNER_ROOT:-/opt/actions-runner}"
 PIP_CACHE_DIR="${PIP_CACHE_DIR:-/var/lib/general-runner/cache/pip}"
 npm_config_cache="${npm_config_cache:-/var/lib/general-runner/cache/npm}"
-export PIP_CACHE_DIR npm_config_cache
+export PIP_CACHE_DIR npm_config_cache RUNNER_WORK_DIR RUNNER_RUNTIME_DIR
 DOCKER_SOCKET="${DOCKER_SOCKET:-/var/run/docker.sock}"
 
 trap 'unset RUNNER_TOKEN || true' EXIT HUP INT TERM
@@ -37,6 +37,22 @@ fi
 install -d -m 0750 -o runner -g runner \
     "$RUNNER_STATE_DIR" "$RUNNER_RUNTIME_DIR" "$RUNNER_WORK_DIR" \
     "$PIP_CACHE_DIR" "$npm_config_cache"
+
+# Stop stale PostgreSQL first. Its data is deliberately outside the normal
+# workspace scrub so a failed stop can never cause live PGDATA to be removed.
+if [ -x /usr/local/bin/runner-ci-postgres ]; then
+    if ! timeout --signal=TERM --kill-after=10s 60s gosu runner /usr/local/bin/runner-ci-postgres stop; then
+        log "WARNING: PostgreSQL startup recovery failed; the pre-job hook will retry"
+    fi
+fi
+
+# Reclaim disposable work/cache volumes before copying runner binaries.
+# This ordering matters if Docker restarted because the filesystem was full.
+# The state volume is never touched, so registration remains persistent.
+log "cleaning disposable job data before runner-runtime initialization"
+if ! timeout --signal=TERM --kill-after=10s 300s gosu runner bash /opt/runner-hooks/runner-job-cleanup.sh startup; then
+    log "WARNING: startup cleanup failed or timed out; job-started hook will retry and gate new jobs"
+fi
 
 rm -rf "$RUNNER_RUNTIME_DIR"
 mkdir -p "$RUNNER_RUNTIME_DIR"

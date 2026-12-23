@@ -11,14 +11,16 @@ docker compose --env-file .env.example config >/dev/null
 docker compose --env-file .env.example --profile ci-light config --format json \
   | python3 -c 'import json,sys; light=json.load(sys.stdin)["services"]["runner-light"]; assert not any(v.get("type") == "bind" for v in light.get("volumes", [])); assert "docker info" not in str(light["healthcheck"])'
 python3 ../titan/tests/test_dependency_cache.py
-
-python3 ../titan/tests/test_dependency_cache.py
+python3 -m unittest discover -s tests -p test_runner_job_cleanup.py -v
 
 ! grep -q '@openai/codex' Dockerfile
 grep -q 'docker-compose-v2' Dockerfile
 grep -q 'docker-buildx' Dockerfile
 grep -q 'python3' Dockerfile
 grep -q 'nodejs' Dockerfile
+# POSIX /bin/sh in Docker RUN must not rely on Bash-only brace expansion.
+! grep -q '/var/lib/oportunist-runner/{state,runtime,work}' Dockerfile
+grep -q '/var/lib/oportunist-runner/state /var/lib/oportunist-runner/runtime' Dockerfile
 grep -q 'lsb-release' Dockerfile
 grep -q 'jq' Dockerfile
 grep -q '(.Ephemeral // false) == false' scripts/register.sh

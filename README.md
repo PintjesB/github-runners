@@ -11,6 +11,7 @@ The repository is organized by runner profile. Each profile owns its image, Comp
 | [`titan`](runners/titan/) | Titan Stocks CI, including Docker tooling, Python, PostgreSQL client and Playwright/Chromium | `ghcr.io/pintjesb/titan-stocks-runner` |
 | [`oportunist`](runners/oportunist/) | Oportunist CI with a lean Python/Docker toolchain | `ghcr.io/pintjesb/oportunist-runner` |
 | [`general`](runners/general/) | Lightweight Ubuntu-based CI with Python, Node, Docker CLI and Compose | `ghcr.io/pintjesb/general-runner` |
+| [`image-scan`](runners/image-scan/) | Daemonless image security scans: general plus Skopeo, zstd and Malcontent | `ghcr.io/pintjesb/image-scan-runner` |
 
 Additional profiles should be added under `runners/<name>/` rather than expanding every image with unrelated dependencies.
 
