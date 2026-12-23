@@ -1,4 +1,4 @@
-FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
 
 COPY route.py /app/route.py
 COPY --chmod=755 scripts/probe.sh /usr/local/bin/probe
