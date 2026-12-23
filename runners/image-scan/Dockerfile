@@ -5,7 +5,7 @@
 # (scripts/run_local_security_canary.py). Update both together.
 FROM cgr.dev/chainguard/malcontent@sha256:dbe80994d240f0b927cf9acecfb98405071e625e6fdc8b07909ef979ffb96a68 AS malcontent
 
-FROM ghcr.io/pintjesb/general-runner:1.0.10@sha256:6efe0b73226d5d5708106696db759838e7f79487ccb0a5bcd23743396011aba8
+FROM ghcr.io/pintjesb/general-runner:1.0.12@sha256:9db4d5e79269913c1ee1727e4e4132c88077d68a4e584d895ad54624926500fe
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends skopeo zstd \
