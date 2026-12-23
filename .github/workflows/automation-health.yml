@@ -1,0 +1,123 @@
+name: automation-health
+
+# Keeps one GitHub issue per unhealthy main-branch workflow. Every trigger
+# reconciles all workflows against current run state, so event order is
+# irrelevant and a superseded pending run loses nothing.
+on:
+  workflow_run:
+    # Keep in sync with WORKFLOWS below.
+    workflows:
+      - publish-titan
+      - publish-oportunist
+      - publish-general
+      - publish-selector
+      - publish-image-scan
+      - compose-scheduler-image
+      - Refresh upstream general runner
+      - renovate-config
+      - workflow-lint
+    types: [completed]
+    branches: [main]
+  schedule:
+    # A run stuck waiting for a runner never emits a completed event.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  issues: write
+
+concurrency:
+  group: automation-health
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Reconcile workflow incidents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reconcile workflow incidents
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # <workflow file>:<minutes unfinished before it counts as stalled>
+          # The refresh job may legitimately run for 105 minutes.
+          WORKFLOWS: >-
+            publish-titan.yml:60
+            publish-oportunist.yml:60
+            publish-general.yml:60
+            publish-selector.yml:60
+            publish-image-scan.yml:60
+            compose-scheduler-image.yml:60
+            refresh-general-runner.yml:120
+            renovate-config.yml:60
+            workflow-lint.yml:60
+        run: |
+          set -euo pipefail
+          repo="repos/${GITHUB_REPOSITORY}"
+
+          # Only issues opened by this token: anyone can file a lookalike title.
+          issues="$(gh api --paginate --slurp \
+            "${repo}/issues?creator=github-actions%5Bbot%5D&state=all&per_page=100" |
+            jq 'add // []')"
+
+          for entry in $WORKFLOWS; do
+            file="${entry%%:*}"
+            limit="${entry##*:}"
+            # Stalled runs win; otherwise use the newest conclusive run.
+            # Cancelled and skipped runs say nothing about health.
+            verdict="$(gh api "${repo}/actions/workflows/${file}/runs?branch=main&per_page=50" |
+              jq -c --argjson limit "$limit" --arg repo "$GITHUB_REPOSITORY" '
+                [.workflow_runs[]
+                  | select(.event != "pull_request"
+                      and .head_repository.full_name == $repo)] as $runs
+                | ([$runs[] | select(.status != "completed"
+                      and (now - (.run_started_at | fromdateiso8601)) >= $limit * 60)]
+                    | last) as $stalled
+                | ([$runs[] | select(.status == "completed"
+                      and (.conclusion | IN("success", "failure", "startup_failure",
+                                            "timed_out", "action_required")))]
+                    | first) as $done
+                | ($stalled // $done // empty)
+                | {result: (if $stalled then "stalled since \(.run_started_at)"
+                            else .conclusion end),
+                   id, attempt: .run_attempt, sha: .head_sha, url: .html_url}')"
+            [[ -n "$verdict" ]] || continue
+
+            result="$(jq -r .result <<< "$verdict")"
+            url="$(jq -r .url <<< "$verdict")"
+            title="[automation] ${file%.yml} on main"
+            existing="$(jq -r --arg title "$title" \
+              'first(.[] | select(.state == "open" and .title == $title) | .number) // empty' \
+              <<< "$issues")"
+            echo "${file}: ${result} (open incident: ${existing:-none})"
+
+            if [[ "$result" == success ]]; then
+              if [[ -n "$existing" ]]; then
+                gh api "${repo}/issues/${existing}/comments" --silent \
+                  -f body="Recovered: ${url}"
+                gh api -X PATCH "${repo}/issues/${existing}" --silent \
+                  -f state=closed -f state_reason=completed
+              fi
+              continue
+            fi
+
+            marker="$(jq -r '"<!-- automation-health:\(.id):\(.attempt):\(.result) -->"' <<< "$verdict")"
+            # Already reported, or closed by hand: do not repeat the same failure.
+            if jq -e --arg title "$title" --arg marker "$marker" \
+              'any(.[]; .title == $title and ((.body // "") | contains($marker)))' \
+              <<< "$issues" > /dev/null; then
+              continue
+            fi
+
+            body="$(jq -r --arg marker "$marker" '
+              "- Result: \(.result)\n- Commit: \(.sha)\n- [Workflow run](\(.url))\n\n"
+              + "Check the failing job or runner availability. "
+              + "This issue closes after the next successful run on main.\n\n" + $marker' <<< "$verdict")"
+            if [[ -n "$existing" ]]; then
+              gh api -X PATCH "${repo}/issues/${existing}" --silent -f body="$body"
+            else
+              gh api "${repo}/issues" --silent -f title="$title" -f body="$body"
+            fi
+          done
