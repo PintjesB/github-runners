@@ -8,6 +8,9 @@ services:
     privileged: false
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # The app CI keeps its test databases in /dev/shm. This is a ceiling, not a
+    # reservation: memory is used only while files exist there.
+    shm_size: "2gb"
     environment:
       TITAN_EVIDENCE_BASE_URL: ${TITAN_EVIDENCE_BASE_URL:-}
       TITAN_EVIDENCE_AUDIENCE: ${TITAN_EVIDENCE_AUDIENCE:-}
