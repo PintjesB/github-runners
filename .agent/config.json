@@ -1,0 +1,25 @@
+{
+  "critical_paths": [
+    "AGENTS.md",
+    ".agent/**",
+    ".agents/**",
+    ".codex/**",
+    ".github/workflows/**",
+    "runners/**",
+    "renovate.json"
+  ],
+  "full": [],
+  "notes": "Quick syntax-checks runner scripts. Full adds no automatic commands because each runner has profile-local prerequisites. On Linux, follow validate.yml to install ShellCheck, Compose and profile requirements, then run bash ./ci-contract.sh inside the affected runners/<profile> directory. Use disposable fixtures. Publication and runner refresh require separate approval.",
+  "project": "github-runners",
+  "quick": [
+    [
+      "python3",
+      "-B",
+      "-c",
+      "import subprocess\nimport sys\nfrom pathlib import Path\nfor pattern in sys.argv[1:]:\n    paths = sorted(path for path in Path('.').glob(pattern) if path.is_file() and not path.is_symlink())\n    if not paths:\n        raise SystemExit(f'No shell scripts found: {pattern}')\n    for path in paths:\n        result = subprocess.run(['bash', '-n', str(path.resolve())], capture_output=True)\n        if result.returncode:\n            raise SystemExit(f'Shell syntax failure: {path}')\n    print(f'Shell syntax checked for {len(paths)} files matching {pattern}')",
+      "runners/*/ci-contract.sh",
+      "runners/*/scripts/**/*.sh"
+    ]
+  ],
+  "version": 1
+}
